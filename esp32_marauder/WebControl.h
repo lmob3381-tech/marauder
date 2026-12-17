@@ -54,8 +54,13 @@ class WebControl {
     // Reliable active AP scan (Web UI "Scan AP"). This is separate from
     // Marauder's promiscuous scanall, which remains available for stations.
     bool active_ap_scan = false;
-    uint8_t active_scan_retries = 0;
+    bool active_scan_in_progress = false;
+    uint8_t active_scan_consecutive_failures = 0;
+    uint16_t active_scan_rounds = 0;
+    uint32_t active_scan_next_at = 0;
     int last_active_scan_count = -1;
+    uint32_t beacon_tx_ok_at_start = 0;
+    uint32_t beacon_tx_fail_at_start = 0;
 
     String last_command;
     String last_result = "Siap";
@@ -81,6 +86,21 @@ class WebControl {
     uint32_t joy_next_repeat = 0;
     uint32_t joy_sw_pressed_since = 0;
     bool joy_sw_latched = false;
+    // Joystick-absent protection: GPIO34/35 have no internal pull resistors,
+    // so a missing joystick can float. Axes are only enabled after a stable
+    // centre is observed, and a direction must stay stable before it acts.
+    bool joy_enabled = false;
+    int joy_center_x = 2048;
+    int joy_center_y = 2048;
+    uint32_t joy_last_sample = 0;
+    uint32_t joy_stable_since = 0;
+    int joy_last_x = 2048;
+    int joy_last_y = 2048;
+    int8_t joy_candidate_dir = 0;
+    uint32_t joy_candidate_since = 0;
+    int joy_candidate_min = 0;
+    int joy_candidate_max = 0;
+    bool joy_candidate_triggered = false;
 
     void registerRoutes();
     bool startAP();
@@ -93,7 +113,10 @@ class WebControl {
     void startRadioCommand(const String& command, uint32_t seconds);
     void startActiveApScan(uint32_t seconds);
     void pollActiveApScan(uint32_t currentTime);
-    bool populateAccessPointsFromActiveScan(int found);
+    bool mergeAccessPointsFromActiveScan(int found);
+    void sortAccessPointsByRssi();
+    void finishActiveApScanAtDeadline(uint32_t currentTime);
+    void prepareMarauderWifiStack();
     void stopTool(const char* reason);
     void normalizeIdleRadioFlags();
     void updateLeds(uint32_t currentTime);

@@ -29,13 +29,14 @@ agar tool tidak berjalan tanpa batas.
 - **Web UI putih-hijau mobile-first** langsung dari ESP32 di `192.168.4.1`, dengan alur Scan AP → tap pilih AP/SSID → jalankan tool.
 - **AP kontrol `ajaib`** dengan password default `ajaib123`.
 - **Timer per tool dalam detik** (1–3600 detik), termasuk custom command.
-- **Auto-stop dan auto-restore AP** saat timer habis atau tool selesai/gagal
+- **Auto-stop dan auto-restore AP** saat timer yang dipilih habis
   lebih awal.
 - **Emergency stop fisik**: tahan tombol **BOOT** sekitar 1 detik saat tool
   berjalan.
 - **LED biru GPIO2** berkedip 2× cepat lalu jeda, berulang selama tool radio aktif.
-- **Scan AP aktif** yang benar-benar mengisi daftar AP (SSID/BSSID/channel/
-  RSSI/keamanan), plus mode promiscuous Scan AP + station.
+- **Scan AP aktif berulang** sampai timer habis, hasil digabung/dedupe per
+  BSSID ke daftar AP (SSID/BSSID/channel/RSSI/keamanan), plus mode
+  promiscuous Scan AP + station.
 - **Beacon spam dari SSID manual**: generate varian berurutan dari satu nama
   dasar, otomatis terpilih, lalu langsung beacon spam SSID terpilih.
 - Tool Wi-Fi scan/sniff, Wi-Fi attack, dan Bluetooth dalam accordion ringkas.
@@ -76,7 +77,8 @@ di offset **`0x0`**:
   OLED SSD1306 I2C (SDA GPIO21, SCL GPIO22, alamat `0x3C`) + joystick
   (VRX GPIO34, VRY GPIO35, SW GPIO32), LED merah GPIO26, LED biru GPIO27.
   LED eksternal dan OLED opsional: tidak terpasang tidak error/bootloop,
-  Web UI dan LED onboard GPIO2 tetap jalan. Tanpa joystick, pakai Web UI
+  Web UI dan LED onboard GPIO2 tetap jalan. Sumbu joystick floating tanpa
+  joystick dinonaktifkan sampai stabil di tengah. Tanpa joystick, pakai Web UI
   untuk kontrol.
 
 Contoh dengan esptool:
@@ -156,11 +158,12 @@ stop fisik di tengah tool.
 
 ## Status build
 
-Revisi UI putih-hijau + OLED/joystick ini **compile-verified** untuk ESP32
-DevKit V1, tetapi **belum hardware-tested** setelah revisi. Uji pertama yang
-disarankan: flash, buka Web UI, tekan **Scan AP sekarang**, reconnect ke
-`ajaib`, pastikan daftar AP terisi; lalu generate SSID manual dan cek LED
-biru berkedip 2× cepat lalu jeda saat tool berjalan.
+Revisi UI putih-hijau + OLED/joystick dan fix Scan AP/beacon ini
+**compile-verified** untuk ESP32 DevKit V1, tetapi fix terbarunya **belum
+hardware-tested**. Uji pertama yang disarankan: Scan AP 15 detik harus
+membuat `ajaib` mati ±15 detik lalu daftar AP terisi; beacon SSID terpilih
+dan beacon random harus terlihat di scan Wi-Fi HP lain selama timer, dengan
+`ajaib` hilang selama tool berjalan.
 
 ## Build dari source
 

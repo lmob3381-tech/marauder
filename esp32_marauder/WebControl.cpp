@@ -8,6 +8,7 @@
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
 #include <WiFi.h>
+#include <esp_event.h>
 #include <esp_netif.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
@@ -518,29 +519,54 @@ bool WebControl::startAP() {
   return ap_active;
 }
 
+void WebControl::prepareMarauderWifiStack() {
+  // Arduino creates the default event loop and WIFI_AP_DEF/WIFI_STA_DEF
+  // netifs for the control AP. Marauder's attack path only calls
+  // esp_wifi_init(), so after a Wi-Fi driver deinit we must make sure that
+  // infrastructure still exists before handing the radio to Marauder.
+  // ESP_ERR_INVALID_STATE here simply means "already initialised".
+  const esp_err_t netif_err = esp_netif_init();
+  const esp_err_t event_err = esp_event_loop_create_default();
+  esp_netif_t* ap_netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  const bool ap_created = ap_netif == nullptr;
+  if (!ap_netif) ap_netif = esp_netif_create_default_wifi_ap();
+  esp_netif_t* sta_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+  const bool sta_created = sta_netif == nullptr;
+  if (!sta_netif) sta_netif = esp_netif_create_default_wifi_sta();
+  addEvent(String("Siapkan stack Marauder: netif=") + esp_err_to_name(netif_err) +
+           " event=" + esp_err_to_name(event_err) +
+           " apNetif=" + (ap_netif ? (ap_created ? "dibuat" : "ada") : "GAGAL") +
+           " staNetif=" + (sta_netif ? (sta_created ? "dibuat" : "ada") : "GAGAL"));
+}
+
 void WebControl::stopAPForTool(bool deinit_driver) {
-  // Close HTTP first. For Marauder promiscuous/attack tools, fully deinit
-  // the Arduino Wi-Fi driver/netif as well: leaving the Arduino SoftAP
-  // driver merely stopped made esp_wifi_init() in Marauder fail with
-  // "already initialized" and promiscuous scans could return no APs.
-  // Marauder then initialises the driver fresh, exactly like serial use.
+  // Close HTTP first. For Marauder promiscuous/attack tools, deinit only
+  // the Wi-Fi driver so Marauder's esp_wifi_init() starts fresh. Do NOT
+  // esp_netif_deinit(): that destroys the Arduino default AP/STA netifs and
+  // Marauder's attack path never recreates them, so esp_wifi_start() /
+  // esp_wifi_80211_tx(WIFI_IF_AP) could fail silently and beacon spam sent
+  // nothing while the control AP came back after the timer.
   server.end();
   WiFi.softAPdisconnect(true);
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   delay(120);
   if (deinit_driver) {
-    esp_wifi_set_promiscuous(false);
-    esp_wifi_stop();
-    esp_wifi_deinit();
-    esp_netif_deinit();
+    const esp_err_t promisc_err = esp_wifi_set_promiscuous(false);
+    const esp_err_t stop_err = esp_wifi_stop();
+    const esp_err_t deinit_err = esp_wifi_deinit();
     delay(180);
+    addEvent(String("Driver Wi-Fi deinit: promisc=") +
+             esp_err_to_name(promisc_err) + " stop=" + esp_err_to_name(stop_err) +
+             " deinit=" + esp_err_to_name(deinit_err) +
+             " (netif/event loop dipertahankan)");
+    prepareMarauderWifiStack();
   }
   ap_active = false;
   wifi_scan_obj.wifi_connected = false;
   wifi_scan_obj.wifi_initialized = false;
   wifi_scan_obj.currentScanMode = WIFI_SCAN_OFF;
-  addEvent(deinit_driver ? "AP kontrol + driver Wi-Fi dimatikan untuk tool Marauder"
+  addEvent(deinit_driver ? "AP kontrol mati, radio diserahkan ke Marauder"
                          : "AP kontrol dimatikan untuk scan AP aktif");
 }
 
@@ -638,6 +664,8 @@ void WebControl::executeInstant(const String& command, uint32_t seconds) {
   if (wifi_scan_obj.scanning() || recon_obj.active()) {
     addEvent("Perintah instan memulai tool radio; timer diberlakukan");
     detachControlApOnly();
+    beacon_tx_ok_at_start = wifi_scan_obj.beacon_tx_ok_total;
+    beacon_tx_fail_at_start = wifi_scan_obj.beacon_tx_fail_total;
     running_command = command;
     running_seconds = seconds;
     running_started_at = millis();
@@ -656,6 +684,21 @@ void WebControl::executeInstant(const String& command, uint32_t seconds) {
   oled_dirty = true;
 }
 
+void WebControl::sortAccessPointsByRssi() {
+  if (!access_points) return;
+  const int n = access_points->size();
+  for (int i = 0; i < n; i++) {
+    for (int j = i + 1; j < n; j++) {
+      if (access_points->get(j).rssi > access_points->get(i).rssi) {
+        AccessPoint a = access_points->get(i);
+        AccessPoint b = access_points->get(j);
+        access_points->set(i, b);
+        access_points->set(j, a);
+      }
+    }
+  }
+}
+
 void WebControl::startActiveApScan(uint32_t seconds) {
   stopAPForTool(false);
   WiFi.persistent(false);
@@ -664,41 +707,37 @@ void WebControl::startActiveApScan(uint32_t seconds) {
   delay(120);
   WiFi.scanDelete();
   active_ap_scan = true;
-  active_scan_retries = 0;
-  last_active_scan_count = -1;
+  active_scan_in_progress = false;
+  active_scan_consecutive_failures = 0;
+  active_scan_rounds = 0;
+  active_scan_next_at = millis();
+  last_active_scan_count = access_points ? access_points->size() : 0;
   running_command = "webscanap";
   running_seconds = seconds;
   running_started_at = millis();
   running_deadline = running_started_at + seconds * 1000UL;
   not_scanning_since = 0;
   state = STATE_RUNNING;
-  last_result = "Scan AP aktif berjalan (maks " + String(seconds) + " detik)";
+  last_result = "Scan AP aktif berjalan " + String(seconds) +
+                " detik (berulang sampai timer habis)";
   const int started = WiFi.scanNetworks(true, true);
-  addEvent("Scan AP aktif dimulai, heap=" + String(ESP.getFreeHeap()) +
+  active_scan_in_progress = started == WIFI_SCAN_RUNNING;
+  if (!active_scan_in_progress) {
+    active_scan_consecutive_failures = 1;
+    active_scan_next_at = millis() + 700;
+  }
+  addEvent("Scan AP aktif dimulai " + String(seconds) +
+           " detik, putaran berulang, heap=" + String(ESP.getFreeHeap()) +
            " start=" + String(started));
   oled_dirty = true;
 }
 
-bool WebControl::populateAccessPointsFromActiveScan(int found) {
+bool WebControl::mergeAccessPointsFromActiveScan(int found) {
   if (!access_points || found < 0) return false;
 
-  // Preserve selection by BSSID across rescans.
-  struct SelMac { uint8_t mac[6]; };
-  SelMac selected[64];
-  int selected_n = 0;
-  for (int i = 0; i < access_points->size() && selected_n < 64; i++) {
-    const AccessPoint& ap = access_points->get(i);
-    if (ap.selected) {
-      memcpy(selected[selected_n].mac, ap.bssid, 6);
-      selected_n++;
-    }
-  }
-  for (int i = 0; i < access_points->size(); i++) {
-    delete access_points->get(i).stations;
-  }
-  access_points->clear();
-
-  // Sort scan indices by RSSI descending (small n, simple bubble sort).
+  // Merge into the existing list instead of clearing it every round:
+  // selection, station links and packets survive, RSSI/channel/security
+  // are refreshed, and APs seen in any round stay in the final list.
   int order[128];
   const int total = min(found, 128);
   for (int i = 0; i < total; i++) order[i] = i;
@@ -711,28 +750,38 @@ bool WebControl::populateAccessPointsFromActiveScan(int found) {
   }
 
   int added = 0;
-  for (int oi = 0; oi < total && added < kMaxApList; oi++) {
+  int updated = 0;
+  for (int oi = 0; oi < total; oi++) {
     const int i = order[oi];
     const uint8_t* bssid = WiFi.BSSID(i);
     if (!bssid) continue;
-    bool duplicate = false;
+    int existing = -1;
     for (int j = 0; j < access_points->size(); j++) {
-      if (macEqual(access_points->get(j).bssid, bssid)) { duplicate = true; break; }
+      if (macEqual(access_points->get(j).bssid, bssid)) { existing = j; break; }
     }
-    if (duplicate) continue;
+    if (existing >= 0) {
+      AccessPoint ap = access_points->get(existing);
+      const String essid = WiFi.SSID(i);
+      if (essid.length() > 0) ap.essid = essid;
+      ap.channel = (uint8_t)WiFi.channel(i);
+      ap.rssi = (int8_t)WiFi.RSSI(i);
+      ap.sec = mapSecurity(WiFi.encryptionType(i));
+      ap.last_seen_ms = millis();
+      access_points->set(existing, ap);
+      updated++;
+      continue;
+    }
+    if (access_points->size() >= kMaxApList) continue;
     if (ESP.getFreeHeap() < 26000) {
       addEvent("Scan AP berhenti menambah: heap rendah " + String(ESP.getFreeHeap()));
       break;
     }
     AccessPoint ap;
     ap.essid = WiFi.SSID(i);
-    if (ap.essid.length() == 0) ap.essid = webMacToString(bssid);  // hidden, upstream style
+    if (ap.essid.length() == 0) ap.essid = webMacToString(bssid);  // hidden
     ap.channel = (uint8_t)WiFi.channel(i);
     memcpy(ap.bssid, bssid, 6);
     ap.selected = false;
-    for (int s = 0; s < selected_n; s++) {
-      if (macEqual(selected[s].mac, bssid)) { ap.selected = true; break; }
-    }
     ap.attack_scope = 0;
     ap.beacon[0] = 0;
     ap.beacon[1] = 0;
@@ -747,48 +796,95 @@ bool WebControl::populateAccessPointsFromActiveScan(int found) {
     if (access_points->add(ap)) added++;
     else delete ap.stations;
   }
-  last_active_scan_count = added;
-  addEvent("Scan AP aktif selesai: ditemukan=" + String(found) +
-           " masuk daftar=" + String(added) +
+  sortAccessPointsByRssi();
+  last_active_scan_count = access_points->size();
+  addEvent("Scan AP putaran " + String(active_scan_rounds + 1) +
+           ": ditemukan=" + String(found) + " baru=" + String(added) +
+           " update=" + String(updated) +
+           " total daftar=" + String(last_active_scan_count) +
            " heap=" + String(ESP.getFreeHeap()));
   return true;
 }
 
-void WebControl::pollActiveApScan(uint32_t currentTime) {
-  if (!active_ap_scan || state != STATE_RUNNING) return;
-  const int result = WiFi.scanComplete();
-  if (result == WIFI_SCAN_RUNNING) return;
-  if (result >= 0) {
-    populateAccessPointsFromActiveScan(result);
-    WiFi.scanDelete();
-    active_ap_scan = false;
-    finish_result_override =
-        "Scan AP selesai: " + String(last_active_scan_count) +
-        " AP masuk daftar. Tap AP untuk memilih.";
-    stopTool("scan AP selesai");
-    return;
-  }
-  // WIFI_SCAN_FAILED or another negative status: retry once, then restore AP
-  // instead of leaving the user disconnected until the full timer.
-  if (active_scan_retries < 1 &&
-      (int32_t)(running_deadline - currentTime) > 6000) {
-    active_scan_retries++;
-    WiFi.scanDelete();
-    WiFi.mode(WIFI_STA);
-    WiFi.disconnect(false);
-    delay(150);
-    const int started = WiFi.scanNetworks(true, true);
-    addEvent("Scan AP aktif gagal (" + String(result) + "), retry start=" +
-             String(started));
-    return;
+void WebControl::finishActiveApScanAtDeadline(uint32_t currentTime) {
+  // Deadline reached: merge a just-finished round if there is one, then
+  // hand over to stopTool() which restores the control AP.
+  if (active_scan_in_progress) {
+    const int result = WiFi.scanComplete();
+    if (result >= 0) {
+      mergeAccessPointsFromActiveScan(result);
+      active_scan_rounds++;
+    }
   }
   WiFi.scanDelete();
+  active_scan_in_progress = false;
   active_ap_scan = false;
   finish_result_override =
-      "Scan AP aktif gagal (kode " + String(result) +
-      "). Coba lagi, atau pakai Scan AP + station.";
-  addEvent(finish_result_override);
-  stopTool("scan AP gagal");
+      "Scan AP selesai " + String(running_seconds) + " detik, " +
+      String(active_scan_rounds) + " putaran: " +
+      String(access_points ? access_points->size() : 0) +
+      " AP di daftar. Tap AP untuk memilih.";
+  addEvent(finish_result_override + " elapsed=" +
+           String((currentTime - running_started_at) / 1000) + " detik");
+}
+
+void WebControl::pollActiveApScan(uint32_t currentTime) {
+  if (!active_ap_scan || state != STATE_RUNNING) return;
+  const int32_t remaining_ms = (int32_t)(running_deadline - currentTime);
+  if (remaining_ms <= 0) return;  // main() deadline path finishes the scan
+
+  if (!active_scan_in_progress) {
+    // Between rounds. Start another round only if it can plausibly finish
+    // before the deadline; otherwise wait out the remaining timer with the
+    // control AP still off, exactly as the user selected.
+    if ((int32_t)(currentTime - active_scan_next_at) < 0) return;
+    if (remaining_ms < 1500) return;
+    WiFi.scanDelete();
+    const int started = WiFi.scanNetworks(true, true);
+    active_scan_in_progress = started == WIFI_SCAN_RUNNING;
+    if (!active_scan_in_progress) {
+      active_scan_consecutive_failures++;
+      active_scan_next_at = currentTime + 700;
+      addEvent("Scan AP gagal mulai (kode " + String(started) + "), gagal beruntun=" +
+               String(active_scan_consecutive_failures));
+    }
+    return;
+  }
+
+  const int result = WiFi.scanComplete();
+  if (result == WIFI_SCAN_RUNNING) return;
+  active_scan_in_progress = false;
+  if (result >= 0) {
+    mergeAccessPointsFromActiveScan(result);
+    active_scan_rounds++;
+    active_scan_consecutive_failures = 0;
+    WiFi.scanDelete();
+    // Do NOT stop here: one active scan only takes ~2 s, but the user
+    // picked the duration. Keep scanning/merging until the deadline.
+    active_scan_next_at = currentTime + 250;
+    oled_dirty = true;
+    return;
+  }
+
+  // Scan failed: retry inside the selected duration. Only give up early
+  // after repeated total failure, never after a single failed round.
+  active_scan_consecutive_failures++;
+  WiFi.scanDelete();
+  addEvent("Scan AP putaran gagal (kode " + String(result) +
+           "), gagal beruntun=" + String(active_scan_consecutive_failures) +
+           " sisa=" + String(remaining_ms / 1000) + " detik");
+  if (active_scan_consecutive_failures >= 5 && active_scan_rounds == 0) {
+    active_ap_scan = false;
+    finish_result_override =
+        "Scan AP aktif gagal berulang (kode " + String(result) +
+        "). Coba lagi, atau pakai Scan AP + station.";
+    addEvent(finish_result_override);
+    stopTool("scan AP gagal berulang");
+    return;
+  }
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false);
+  active_scan_next_at = currentTime + 700;
 }
 
 void WebControl::startRadioCommand(const String& command, uint32_t seconds) {
@@ -797,6 +893,9 @@ void WebControl::startRadioCommand(const String& command, uint32_t seconds) {
     return;
   }
   active_ap_scan = false;
+  active_scan_in_progress = false;
+  beacon_tx_ok_at_start = wifi_scan_obj.beacon_tx_ok_total;
+  beacon_tx_fail_at_start = wifi_scan_obj.beacon_tx_fail_total;
   stopAPForTool(true);
   String segments[4];
   const int n = splitSegments(command, segments, 4);
@@ -816,14 +915,36 @@ void WebControl::startRadioCommand(const String& command, uint32_t seconds) {
   state = STATE_RUNNING;
   last_result = "Tool berjalan " + String(seconds) + " detik: " + command;
   addEvent(last_result + " mode=" + String(wifi_scan_obj.currentScanMode) +
-           " ch=" + String(wifi_scan_obj.set_channel));
+           " ch=" + String(wifi_scan_obj.set_channel) +
+           " ssidTerpilih=" + String(selectedSsidCount()) +
+           " apTerpilih=" + String(selectedApCount()) +
+           " wifiInit=" + String(esp_err_to_name(wifi_scan_obj.last_wifi_init_err)) +
+           " wifiStart=" + String(esp_err_to_name(wifi_scan_obj.last_wifi_start_err)) +
+           " apNetif=" + String(wifi_scan_obj.last_ap_netif_ready ? "ada" : "tidak"));
   oled_dirty = true;
 }
 
 void WebControl::stopTool(const char* reason) {
+  if (active_ap_scan && active_scan_in_progress) {
+    const int result = WiFi.scanComplete();
+    if (result >= 0) {
+      mergeAccessPointsFromActiveScan(result);
+      active_scan_rounds++;
+    }
+    active_scan_in_progress = false;
+  }
   addEvent(String("Menghentikan tool (") + reason + "): " + running_command +
+           " mode=" + String(wifi_scan_obj.currentScanMode) +
+           " ch=" + String(wifi_scan_obj.set_channel) +
            " AP=" + String(access_points ? access_points->size() : 0) +
            " STA=" + String(stations ? stations->size() : 0) +
+           " ssidTerpilih=" + String(selectedSsidCount()) +
+           " beaconTxOk=" +
+           String(wifi_scan_obj.beacon_tx_ok_total - beacon_tx_ok_at_start) +
+           " beaconTxGagal=" +
+           String(wifi_scan_obj.beacon_tx_fail_total - beacon_tx_fail_at_start) +
+           " txErrTerakhir=" +
+           String(esp_err_to_name(wifi_scan_obj.last_beacon_tx_err)) +
            " heap=" + String(ESP.getFreeHeap()));
   if (!active_ap_scan) {
     cli_obj.runCommand("stopscan");
@@ -839,6 +960,7 @@ void WebControl::stopTool(const char* reason) {
   wifi_scan_obj.wifi_initialized = false;
   wifi_scan_obj.currentScanMode = WIFI_SCAN_OFF;
   active_ap_scan = false;
+  active_scan_in_progress = false;
   state = STATE_IDLE;
   if (finish_result_override.length()) {
     last_result = finish_result_override;
@@ -1219,7 +1341,37 @@ void WebControl::setupLocalUi() {
   pinMode(kLedBluePin, OUTPUT);
   digitalWrite(kLedRedPin, LOW);
   digitalWrite(kLedBluePin, LOW);
-  // External LEDs/OLED are optional; missing hardware does not stop Web UI.
+  // External LEDs are optional: driving GPIO26/27 with nothing connected is
+  // harmless (no error/bootloop); the onboard GPIO2 LED remains primary.
+  // Calibrate joystick centre only if both axes look stable and centred.
+  // A missing joystick leaves GPIO34/35 floating, so unstable/extreme boot
+  // readings keep axis navigation disabled until a stable centre appears.
+  {
+    long sum_x = 0, sum_y = 0;
+    int min_x = 4095, max_x = 0, min_y = 4095, max_y = 0;
+    for (int i = 0; i < 24; i++) {
+      const int x = analogRead(kJoyVrxPin);
+      const int y = analogRead(kJoyVryPin);
+      sum_x += x; sum_y += y;
+      min_x = min(min_x, x); max_x = max(max_x, x);
+      min_y = min(min_y, y); max_y = max(max_y, y);
+      delay(2);
+    }
+    const int avg_x = sum_x / 24;
+    const int avg_y = sum_y / 24;
+    joy_last_x = avg_x;
+    joy_last_y = avg_y;
+    if (max_x - min_x < 350 && max_y - min_y < 350 &&
+        avg_x > 900 && avg_x < 3200 && avg_y > 900 && avg_y < 3200) {
+      joy_center_x = avg_x;
+      joy_center_y = avg_y;
+      joy_enabled = true;
+      Serial.printf("[WebControl] Joystick centre x=%d y=%d\n", avg_x, avg_y);
+    } else {
+      joy_enabled = false;
+      Serial.println("[WebControl] Joystick tidak terdeteksi/stabil; axis nonaktif, Web UI tetap jalan");
+    }
+  }
   Wire.begin(kOledSdaPin, kOledSclPin);
   oled_ready = oled.begin(SSD1306_SWITCHCAPVCC, kOledAddress);
   if (oled_ready) {
@@ -1437,24 +1589,76 @@ void WebControl::mainLocalUi(uint32_t currentTime) {
 #ifdef MARAUDER_WEB_OLED_JOYSTICK
   // Same axis mapping as Profesor's example firmware:
   // VRX low=UP, VRX high=DOWN, VRY low=RIGHT, VRY high=LEFT.
-  // SW uses INPUT_PULLUP, so a missing switch reads released.
-  const int x = analogRead(kJoyVrxPin);
-  const int y = analogRead(kJoyVryPin);
-  int8_t dir = 0;
-  if (x < 1200) dir = 1;
-  else if (x > 2900) dir = 2;
-  else if (y < 1200) dir = 4;
-  else if (y > 2900) dir = 3;
+  // Sample at 50 Hz. If the joystick is absent, GPIO34/35 float; axis input
+  // stays disabled until both axes sit near a stable centre for 1 second,
+  // and even then a direction must remain stable for 140 ms before acting.
+  // SW uses INPUT_PULLUP, so a missing switch simply reads released and can
+  // never click/run a tool by itself.
+  if (currentTime - joy_last_sample >= 20) {
+    joy_last_sample = currentTime;
+    const int x = analogRead(kJoyVrxPin);
+    const int y = analogRead(kJoyVryPin);
 
-  if (dir != joy_dir) {
-    joy_dir = dir;
-    if (dir != 0) {
-      localUiDirection(dir);
-      joy_next_repeat = currentTime + 450;
+    if (!joy_enabled) {
+      const bool centred = x > 1100 && x < 3000 && y > 1100 && y < 3000;
+      const bool stable = abs(x - joy_last_x) < 180 && abs(y - joy_last_y) < 180;
+      if (centred && stable) {
+        if (joy_stable_since == 0) joy_stable_since = currentTime;
+        if (currentTime - joy_stable_since >= 1000) {
+          joy_center_x = x;
+          joy_center_y = y;
+          joy_enabled = true;
+          joy_candidate_dir = 0;
+          addEvent("Joystick terdeteksi, centre x=" + String(x) + " y=" + String(y));
+        }
+      } else {
+        joy_stable_since = 0;
+      }
+      joy_last_x = x;
+      joy_last_y = y;
+    } else {
+      const int dx = x - joy_center_x;
+      const int dy = y - joy_center_y;
+      int8_t dir = 0;
+      int axis_value = 0;
+      if (abs(dx) > 750 && abs(dx) >= abs(dy)) {
+        dir = dx < 0 ? 1 : 2;
+        axis_value = x;
+      } else if (abs(dy) > 750) {
+        dir = dy < 0 ? 4 : 3;
+        axis_value = y;
+      }
+
+      if (dir != joy_candidate_dir) {
+        joy_candidate_dir = dir;
+        joy_candidate_since = currentTime;
+        joy_candidate_min = axis_value;
+        joy_candidate_max = axis_value;
+        joy_candidate_triggered = false;
+        joy_dir = dir;
+      } else if (dir != 0) {
+        joy_candidate_min = min(joy_candidate_min, axis_value);
+        joy_candidate_max = max(joy_candidate_max, axis_value);
+        if (joy_candidate_max - joy_candidate_min > 500) {
+          // Floating/noisy axis: restart the stability window.
+          joy_candidate_since = currentTime;
+          joy_candidate_min = axis_value;
+          joy_candidate_max = axis_value;
+          joy_candidate_triggered = false;
+        } else if (!joy_candidate_triggered &&
+                   currentTime - joy_candidate_since >= 140) {
+          joy_candidate_triggered = true;
+          joy_next_repeat = currentTime + 450;
+          localUiDirection(dir);
+        } else if (joy_candidate_triggered &&
+                   (int32_t)(currentTime - joy_next_repeat) >= 0) {
+          joy_next_repeat = currentTime + 200;
+          localUiDirection(dir);
+        }
+      }
+      joy_last_x = x;
+      joy_last_y = y;
     }
-  } else if (dir != 0 && (int32_t)(currentTime - joy_next_repeat) >= 0) {
-    joy_next_repeat = currentTime + 180;
-    localUiDirection(dir);
   }
 
   const bool sw = digitalRead(kJoySwPin) == LOW;
@@ -1521,27 +1725,16 @@ void WebControl::main(uint32_t currentTime) {
 
   if (state == STATE_RUNNING) {
     if ((int32_t)(currentTime - running_deadline) >= 0) {
-      if (active_ap_scan) {
-        WiFi.scanDelete();
-        active_ap_scan = false;
-        finish_result_override =
-            "Scan AP timeout. Daftar AP lama dipertahankan; coba scan lagi.";
-      }
+      if (active_ap_scan) finishActiveApScanAtDeadline(currentTime);
       stopTool("timer habis");
       return;
     }
-    if (!active_ap_scan) {
-      const bool active = wifi_scan_obj.scanning() || recon_obj.active();
-      if (!active && currentTime - running_started_at > 3000) {
-        if (not_scanning_since == 0) not_scanning_since = currentTime;
-        if (currentTime - not_scanning_since > 2000) {
-          stopTool("tool selesai sendiri");
-          return;
-        }
-      } else {
-        not_scanning_since = 0;
-      }
-    }
+    // The user-selected timer is the contract: a radio tool (beacon list,
+    // beacon random, scans, attacks) stays in the running state with the
+    // control AP off until the deadline, BOOT, or joystick long-press.
+    // Never early-stop just because scanning()/recon momentarily reads
+    // false; that made tools look unresponsive and restored "ajaib" early.
+    not_scanning_since = 0;
     return;
   }
 

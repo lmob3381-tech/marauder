@@ -15,6 +15,8 @@
 #include "CensorText.h"
 #include "lang_var.h"
 #include <esp_ota_ops.h>
+#include <esp_event.h>
+#include <esp_netif.h>
 
 #ifdef HAS_PSRAM
   struct mac_addr* mac_history = nullptr;
@@ -3059,32 +3061,68 @@ void WiFiScan::startWiFiAttacks(uint8_t scan_mode, uint16_t color, const char* t
   //wifi_ap_config_t ap_config;
   //ap_config.ssid_hidden = 1;
 
-  ap_config.ap.ssid_hidden = 1;
-  ap_config.ap.beacon_interval = 10000;
+  // Fully populate the hidden AP config instead of relying on whatever a
+  // previous mode left in the shared wifi_config_t union.
+  memset(&ap_config, 0, sizeof(ap_config));
+  ap_config.ap.ssid[0] = '\0';
+  ap_config.ap.password[0] = '\0';
   ap_config.ap.ssid_len = 0;
+  ap_config.ap.channel = (set_channel >= 1 && set_channel <= 13)
+                             ? set_channel : 1;
+  ap_config.ap.authmode = WIFI_AUTH_OPEN;
+  ap_config.ap.ssid_hidden = 1;
+  ap_config.ap.max_connection = 4;
+  ap_config.ap.beacon_interval = 10000;
+  ap_config.ap.pmf_cfg.capable = false;
+  ap_config.ap.pmf_cfg.required = false;
 
   if (scan_mode == WIFI_ATTACK_SAE_COMMIT) {
     this->initMbedtls();
   }
-        
+
   packets_sent = 0;
-  esp_wifi_init(&cfg);
+  // The WebControl build deinits the Wi-Fi driver when handing the radio
+  // from the Arduino control AP to Marauder. The default event loop and
+  // WIFI_AP_DEF/WIFI_STA_DEF netifs must exist before esp_wifi_init/start,
+  // otherwise AP-mode raw TX (beacon list/random) can fail silently.
+  // ESP_ERR_INVALID_STATE from the first two calls means already created.
+  const esp_err_t netif_err = esp_netif_init();
+  const esp_err_t event_err = esp_event_loop_create_default();
+  esp_netif_t* ap_netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  if (!ap_netif) ap_netif = esp_netif_create_default_wifi_ap();
+  esp_netif_t* sta_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+  if (!sta_netif) sta_netif = esp_netif_create_default_wifi_sta();
+  last_ap_netif_ready = ap_netif != nullptr;
+
+  last_wifi_init_err = esp_wifi_init(&cfg);
   #ifdef HAS_IDF_3
     esp_wifi_set_country(&country);
   #endif
-  esp_wifi_set_storage(WIFI_STORAGE_RAM);
+  const esp_err_t storage_err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+  esp_err_t mode_err;
+  esp_err_t config_err = ESP_OK;
   if (scan_mode != WIFI_ATTACK_SAE_COMMIT) {
-    esp_wifi_set_mode(WIFI_MODE_AP);
-    esp_wifi_set_config(WIFI_IF_AP, &ap_config);
+    mode_err = esp_wifi_set_mode(WIFI_MODE_AP);
+    config_err = esp_wifi_set_config(WIFI_IF_AP, &ap_config);
   }
   else {
-    esp_wifi_set_mode(WIFI_MODE_STA);
+    mode_err = esp_wifi_set_mode(WIFI_MODE_STA);
   }
-  esp_wifi_start();
+  last_wifi_start_err = esp_wifi_start();
   this->setMac();
   this->changeChannel(this->set_channel);
-  esp_wifi_set_promiscuous(true);
-  esp_wifi_set_max_tx_power(82);
+  const esp_err_t promisc_err = esp_wifi_set_promiscuous(true);
+  const esp_err_t tx_power_err = esp_wifi_set_max_tx_power(82);
+  Serial.printf(
+      "[WiFiAttack] mode=%u netif=%s event=%s apNetif=%s staNetif=%s "
+      "init=%s storage=%s setMode=%s setConfig=%s start=%s promisc=%s "
+      "txPower=%s ch=%u\n",
+      scan_mode, esp_err_to_name(netif_err), esp_err_to_name(event_err),
+      ap_netif ? "ada" : "GAGAL", sta_netif ? "ada" : "GAGAL",
+      esp_err_to_name(last_wifi_init_err), esp_err_to_name(storage_err),
+      esp_err_to_name(mode_err), esp_err_to_name(config_err),
+      esp_err_to_name(last_wifi_start_err), esp_err_to_name(promisc_err),
+      esp_err_to_name(tx_power_err), set_channel);
   this->wifi_initialized = true;
   this->setLEDMode(MODE_ATTACK);
   initTime = millis();
@@ -3119,7 +3157,9 @@ bool WiFiScan::shutdownWiFi() {
       esp_wifi_stop();
       esp_wifi_restore();
       esp_wifi_deinit();
-      esp_netif_deinit(); 
+      #ifndef MARAUDER_WEB_CONTROL
+        esp_netif_deinit();
+      #endif
     }
 
     this->setLEDMode(MODE_OFF);
@@ -9785,10 +9825,13 @@ void WiFiScan::transmitBeaconIdentity(
         break;
     }
 
+    last_beacon_tx_err = result;
     if (result == ESP_OK) {
       ++packets_sent;
+      ++beacon_tx_ok_total;
       identity.sequence = (identity.sequence + 1) & 0x0fff;
     } else {
+      ++beacon_tx_fail_total;
       static uint32_t next_tx_error_log = 0;
       const uint32_t now = millis();
       if (static_cast<int32_t>(now - next_tx_error_log) >= 0) {

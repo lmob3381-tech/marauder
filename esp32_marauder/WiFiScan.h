@@ -524,6 +524,16 @@ class WiFiScan
     void initWiFi(uint8_t scan_mode);
     uint8_t bluetoothScanTime = 5;
     int packets_sent = 0;
+  public:
+    // Cumulative beacon diagnostics (packets_sent is reset every second
+    // for the transmit-rate display, so WebControl snapshots these).
+    uint32_t beacon_tx_ok_total = 0;
+    uint32_t beacon_tx_fail_total = 0;
+    esp_err_t last_beacon_tx_err = ESP_OK;
+    esp_err_t last_wifi_init_err = ESP_OK;
+    esp_err_t last_wifi_start_err = ESP_OK;
+    bool last_ap_netif_ready = false;
+  private:
     marauder::BeaconIdentity random_beacon_identities[marauder::kRandomBeaconIdentityCount] = {};
     marauder::BeaconIdentity rick_roll_identities[8] = {};
     marauder::BeaconIdentity funny_beacon_identities[12] = {};

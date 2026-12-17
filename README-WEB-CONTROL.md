@@ -21,8 +21,8 @@ Marauder tidak bisa jalan bersamaan. Alurnya:
 3. **Timer habis** — tool otomatis di-stop (`stopscan` + stop recon/BLE),
    Wi-Fi `ajaib` hidup lagi di `192.168.4.1`. Sambungkan ulang HP ke Wi-Fi
    itu, buka Web UI, lihat status dan daftar hasil (AP/station/BLE/SSID).
-4. Kalau tool selesai/gagal sendiri sebelum timer habis, AP dipulihkan lebih
-   awal. Tombol **BOOT** di board (tahan ±1 detik saat tool jalan) adalah
+4. Timer yang dipilih dihormati: tool radio tidak dipulihkan lebih awal
+   hanya karena status internalnya sesaat terlihat tidak aktif. Tombol **BOOT** di board (tahan ±1 detik saat tool jalan) adalah
    emergency stop. LED biru onboard (GPIO2) berkedip 2× cepat lalu jeda, berulang selama tool berjalan.
 
 Perintah instan yang tidak memakai radio (`list`, `info`, `select`, `ssid`,
@@ -42,9 +42,11 @@ hasil, baru jalankan tool berikutnya.
 
 UI putih-hijau mobile-first dengan alur utama yang jelas:
 
-1. **Scan AP** — tombol besar scan aktif. Hasilnya (SSID, BSSID, channel,
-   RSSI, keamanan) langsung mengisi daftar AP dan pilihan lama dipertahankan
-   berdasarkan BSSID. Ada juga **Scan AP + station (promiscuous)** untuk
+1. **Scan AP** — tombol besar scan aktif berulang sampai timer yang dipilih
+   benar-benar habis (satu putaran scan aktif hanya ±2 detik). Hasil tiap
+   putaran (SSID, BSSID, channel, RSSI, keamanan) digabung/dedupe per BSSID
+   ke daftar AP; RSSI/channel/keamanan diperbarui dan pilihan lama
+   dipertahankan. AP `ajaib` tetap mati selama durasi scan yang dipilih. Ada juga **Scan AP + station (promiscuous)** untuk
    mencoba melihat station dari trafik data.
 2. **Hasil AP** — cari/filter, tap kartu besar untuk select/unselect,
    pilih semua, bersihkan pilihan, atau hapus daftar.
@@ -63,9 +65,12 @@ Catatan scan: `sniffbeacon` upstream hanya mendengar/mencetak beacon dan
 tidak mengisi daftar AP. Karena itu tombol utama memakai scan aktif ESP32
 untuk mengisi daftar AP secara andal. Mode promiscuous `scanall` tetap ada
 untuk station, tetapi station hanya muncul bila ada trafik data yang
-tertangkap. Sebelum tool Marauder promiscuous/attack berjalan, driver Wi-Fi
-Arduino di-deinit penuh agar Marauder dapat menginisialisasi driver fresh
-seperti saat dikendalikan lewat serial.
+tertangkap. Sebelum tool Marauder promiscuous/attack berjalan, hanya driver
+Wi-Fi yang di-deinit agar Marauder dapat menginisialisasi driver fresh;
+default event loop dan netif AP/STA dipertahankan/dipastikan ada karena
+jalur attack Marauder (termasuk beacon list/random) membutuhkannya untuk
+raw TX. Log kejadian Web UI mencatat status init/start dan jumlah frame
+beacon yang berhasil/gagal terkirim selama timer.
 
 Output serial penuh tidak ditangkap Web UI. Yang ditampilkan adalah status,
 daftar hasil, dan log kejadian. Capture PCAP/log ke file tetap butuh SD/serial;
@@ -165,6 +170,9 @@ sebelumnya.
 
 - `esp32_marauder/WebControl.h` / `WebControl.cpp` — modul Web UI baru
   (hanya ter-compile bila `MARAUDER_WEB_CONTROL` aktif).
+- `esp32_marauder/WiFiScan.h` / `WiFiScan.cpp` — pastikan event loop/netif
+  AP-STA ada sebelum attack init, catat return code init/start dan counter
+  TX beacon, serta pertahankan netif pada build Web Control saat shutdown.
 - `esp32_marauder/configs.h` — `GENERIC_ESP32` mengaktifkan
   `HAS_IDF_3`, `HAS_NIMBLE_2`, `MARAUDER_WEB_CONTROL`, dan nama hardware.
 - `esp32_marauder/esp32_marauder.ino` — panggil `web_control_obj.setup()` dan
@@ -187,8 +195,10 @@ error dan tidak bootloop, hanya tidak menyala; LED biru onboard GPIO2 tetap
 indikator utama. Jika OLED tidak terdeteksi, firmware tetap jalan dan Web
 UI tetap bisa dipakai. SW joystick memakai input pullup sehingga switch
 yang tidak terpasang terbaca lepas dan tidak menjalankan tool sendiri.
-Untuk navigasi menu OLED, joystick tetap perlu terpasang; tanpa joystick
-pakai Web UI.
+Sumbu joystick yang tidak terpasang (GPIO34/35 floating) juga dinonaktifkan
+sampai kedua sumbu stabil di tengah ±1 detik, dan arah harus stabil 140 ms
+sebelum bertindak, jadi menu tidak bergerak sendiri. Untuk navigasi menu
+OLED, joystick tetap perlu terpasang; tanpa joystick pakai Web UI.
 
 | Fungsi | Pin |
 | --- | --- |
