@@ -23,7 +23,7 @@ Marauder tidak bisa jalan bersamaan. Alurnya:
    itu, buka Web UI, lihat status dan daftar hasil (AP/station/BLE/SSID).
 4. Kalau tool selesai/gagal sendiri sebelum timer habis, AP dipulihkan lebih
    awal. Tombol **BOOT** di board (tahan ±1 detik saat tool jalan) adalah
-   emergency stop. LED onboard (GPIO2) menyala selama tool berjalan.
+   emergency stop. LED biru onboard (GPIO2) berkedip 2× cepat lalu jeda, berulang selama tool berjalan.
 
 Perintah instan yang tidak memakai radio (`list`, `info`, `select`, `ssid`,
 `settings`, `channel`, `clearlist`, dll.) dijalankan tanpa memutus AP.
@@ -40,18 +40,36 @@ hasil, baru jalankan tool berikutnya.
 
 ## Isi Web UI
 
-- Status: versi, state, scan mode, jumlah AP/station/BLE/SSID, heap, channel.
-- Kartu tool Wi-Fi scan/sniff, Wi-Fi attack (target terpilih), dan Bluetooth,
-  masing-masing dengan input timer sendiri.
-- Perintah custom CLI + timer.
-- Daftar hasil: AP, station, BLE, SSID, AirTag, Flipper, probe SSID, dengan
-  checkbox pilih (select) dan tombol clear list.
-- Tambah/generate SSID list, set channel (1–13, tanpa memutus AP), stop scan,
-  reboot, dan log kejadian WebControl.
+UI putih-hijau mobile-first dengan alur utama yang jelas:
+
+1. **Scan AP** — tombol besar scan aktif. Hasilnya (SSID, BSSID, channel,
+   RSSI, keamanan) langsung mengisi daftar AP dan pilihan lama dipertahankan
+   berdasarkan BSSID. Ada juga **Scan AP + station (promiscuous)** untuk
+   mencoba melihat station dari trafik data.
+2. **Hasil AP** — cari/filter, tap kartu besar untuk select/unselect,
+   pilih semua, bersihkan pilihan, atau hapus daftar.
+3. **Beacon spam SSID manual** — tulis nama dasar dan jumlah (1–50), tekan
+   **Generate dari SSID manual**. Varian dibuat berurutan (mis. `Profesor`,
+   `Profesor 1`, `Profesor 2`), otomatis terpilih, lalu tekan
+   **Beacon spam SSID terpilih**. SSID juga bisa ditambah satu-satu,
+   digenerate acak, di-tap untuk select/unselect, dipilih semua, atau
+   dibersihkan pilihannya.
+4. Tool Wi-Fi sniff/attack dan Bluetooth dalam kategori accordion ringkas,
+   masing-masing dengan timer sendiri.
+5. Hasil station/BLE/AirTag/Flipper/probe, lalu bagian **Lanjutan** untuk
+   custom CLI, channel, stop, reboot, dan log kejadian.
+
+Catatan scan: `sniffbeacon` upstream hanya mendengar/mencetak beacon dan
+tidak mengisi daftar AP. Karena itu tombol utama memakai scan aktif ESP32
+untuk mengisi daftar AP secara andal. Mode promiscuous `scanall` tetap ada
+untuk station, tetapi station hanya muncul bila ada trafik data yang
+tertangkap. Sebelum tool Marauder promiscuous/attack berjalan, driver Wi-Fi
+Arduino di-deinit penuh agar Marauder dapat menginisialisasi driver fresh
+seperti saat dikendalikan lewat serial.
 
 Output serial penuh tidak ditangkap Web UI. Yang ditampilkan adalah status,
 daftar hasil, dan log kejadian. Capture PCAP/log ke file tetap butuh SD/serial;
-build ini tanpa SD, GPS, dan layar.
+build biasa tanpa SD, GPS, dan layar; varian OLED menambahkan menu lokal.
 
 ## Build
 
@@ -69,9 +87,10 @@ script memakai FQBN DOIT dengan override `build.partitions=min_spiffs` dan
 ./build-web-control.sh
 ```
 
-Hasil ada di `build-web-control/` (`esp32_marauder.ino.bin` = app,
-`esp32_marauder.ino.bootloader.bin`, `esp32_marauder.ino.partitions.bin`,
-`esp32_marauder.ino.merged.bin` bila dihasilkan core).
+Script membangun dua varian ke `build-web-control/normal/` dan
+`build-web-control/oled-joystick/`. Varian OLED memakai flag tambahan
+`-DMARAUDER_WEB_OLED_JOYSTICK` dan membutuhkan library Adafruit SSD1306 +
+Adafruit GFX.
 
 ## Flashing
 
@@ -112,11 +131,11 @@ sebelumnya.
 2. Di HP, sambungkan ke Wi-Fi **`ajaib`** dengan password default `ajaib123`. Matikan data seluler / “smart network switch” kalau HP menolak
    membuka halaman karena AP tidak ada internet.
 3. Buka **http://192.168.4.1/**.
-4. Contoh: kartu **Scan AP + station** (`scanall`), timer 30 detik, Run,
-   konfirmasi. Wi-Fi `ajaib` hilang ±30 detik. Setelah muncul lagi,
-   sambungkan ulang dan refresh — daftar AP/station terisi.
-5. Centang target di daftar bila tool berikutnya butuh target terpilih,
-   atur timer tool itu, lalu Run.
+4. Tekan **Scan AP sekarang**, konfirmasi. Wi-Fi `ajaib` hilang sebentar
+   selama scan aktif, lalu muncul lagi. Sambungkan ulang dan refresh —
+   daftar AP terisi.
+5. Tap kartu AP/SSID yang mau dipilih (hijau = terpilih), atur timer tool
+   berikutnya, lalu Run.
 
 ## Limitasi dan catatan penting
 
@@ -131,8 +150,9 @@ sebelumnya.
   kontrol mati selama timer dan koneksi diputus saat timer habis. Gunakan
   rantai `join -a <index> -p <password>; pingscan` dalam satu timer.
 - **Update firmware dari Web UI dinonaktifkan**; flash ulang lewat USB.
-- **Tanpa SD/GPS/layar**: wardrive GPS, simpan PCAP/log ke SD, dan menu layar
-  tidak tersedia di build DevKit V1 ini.
+- **Tanpa SD/GPS**: wardrive GPS dan simpan PCAP/log ke SD tidak tersedia.
+  Build biasa juga tanpa layar; varian OLED di bawah menambahkan menu lokal
+  sederhana, bukan menu TFT Marauder upstream.
 - AP kontrol hanya untuk kontrol lokal. Password AP adalah satu-satunya
   pengaman; siapa pun yang tahu password dan berada dalam jangkauan bisa
   menjalankan tool. Ganti password di `esp32_marauder/WebControl.cpp`
@@ -156,3 +176,38 @@ Web UI memakai ulang `AsyncWebServer` port 80 yang sama dengan Evil Portal
 upstream agar tidak bentrok bind; route `/` menyajikan halaman portal selama
 mode Evil Portal aktif, dan Web UI kontrol di luar itu. Listener HTTP ditutup
 sebelum tool radio berjalan dan dibuka lagi setelah AP kontrol pulih.
+
+## Varian OLED + joystick
+
+Firmware `marauder-web-control-oled-joystick-devkit-v1-merged.bin` adalah
+Web Control yang sama, ditambah menu lokal SSD1306 dan joystick analog.
+Flash tetap satu file merged trimmed di offset `0x0`. Semua hardware
+tambahan ini **opsional**: LED eksternal GPIO26/27 tidak terpasang tidak
+error dan tidak bootloop, hanya tidak menyala; LED biru onboard GPIO2 tetap
+indikator utama. Jika OLED tidak terdeteksi, firmware tetap jalan dan Web
+UI tetap bisa dipakai. SW joystick memakai input pullup sehingga switch
+yang tidak terpasang terbaca lepas dan tidak menjalankan tool sendiri.
+Untuk navigasi menu OLED, joystick tetap perlu terpasang; tanpa joystick
+pakai Web UI.
+
+| Fungsi | Pin |
+| --- | --- |
+| OLED SSD1306 SDA | GPIO21 |
+| OLED SSD1306 SCL | GPIO22 |
+| OLED address | `0x3C`, 128×64 I2C |
+| Joystick VRX | GPIO34 |
+| Joystick VRY | GPIO35 |
+| Joystick SW | GPIO32, aktif LOW / input pullup |
+| LED merah eksternal | GPIO26 |
+| LED biru eksternal | GPIO27 |
+| LED biru onboard | GPIO2 |
+
+Mapping joystick dipertahankan dari contoh hardware: VRX rendah = atas,
+VRX tinggi = bawah, VRY rendah = kanan, VRY tinggi = kiri. Menu OLED:
+**Scan AP**, **Daftar AP** (scroll, klik untuk toggle select),
+**Beacon SSID terpilih**, **Sniff BLE**, **Scan AP+station**, **Info**, dan
+**Reboot** (dengan konfirmasi). Klik SW = pilih/jalankan, tahan SW ±0,7
+detik = kembali; saat tool berjalan tahan SW atau BOOT = emergency stop.
+OLED tetap menampilkan countdown saat AP kontrol mati. LED biru onboard dan
+GPIO27 berkedip 2× cepat lalu jeda selama tool kerja; LED merah GPIO26
+menyala saat AP kontrol siap.

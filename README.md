@@ -26,23 +26,29 @@ agar tool tidak berjalan tanpa batas.
 
 ## Fitur modifikasi
 
-- **Web UI mobile-friendly** langsung dari ESP32 di `192.168.4.1`.
+- **Web UI putih-hijau mobile-first** langsung dari ESP32 di `192.168.4.1`, dengan alur Scan AP → tap pilih AP/SSID → jalankan tool.
 - **AP kontrol `ajaib`** dengan password default `ajaib123`.
 - **Timer per tool dalam detik** (1–3600 detik), termasuk custom command.
 - **Auto-stop dan auto-restore AP** saat timer habis atau tool selesai/gagal
   lebih awal.
 - **Emergency stop fisik**: tahan tombol **BOOT** sekitar 1 detik saat tool
   berjalan.
-- **LED onboard GPIO2** menyala selama tool radio aktif.
-- Kartu tool untuk Wi-Fi scan/sniff, Wi-Fi attack dengan target terpilih,
-  dan Bluetooth.
+- **LED biru GPIO2** berkedip 2× cepat lalu jeda, berulang selama tool radio aktif.
+- **Scan AP aktif** yang benar-benar mengisi daftar AP (SSID/BSSID/channel/
+  RSSI/keamanan), plus mode promiscuous Scan AP + station.
+- **Beacon spam dari SSID manual**: generate varian berurutan dari satu nama
+  dasar, otomatis terpilih, lalu langsung beacon spam SSID terpilih.
+- Tool Wi-Fi scan/sniff, Wi-Fi attack, dan Bluetooth dalam accordion ringkas.
+- **Varian OLED SSD1306 + joystick**: menu lokal Scan AP, daftar AP,
+  beacon SSID terpilih, Sniff BLE, info, dan reboot.
 - **Custom CLI command** dengan rantai maksimum 4 perintah memakai `;`.
-- Daftar hasil AP, station, BLE, SSID, AirTag, Flipper, dan probe SSID,
-  lengkap dengan checkbox select dan clear list.
-- Tambah/generate SSID, set channel, stop scan, reboot, status perangkat,
-  dan log kejadian dari browser.
+- Daftar hasil AP, station, BLE, SSID, AirTag, Flipper, dan probe SSID.
+  AP/SSID/station/BLE dipilih dengan tap kartu besar; AP/SSID punya
+  pilih semua dan bersihkan pilihan.
+- Tambah/generate SSID manual atau acak, set channel, stop scan, reboot,
+  status perangkat, dan log kejadian dari browser.
 - Perintah instan yang tidak memakai radio dapat dijalankan tanpa memutus AP.
-- Firmware **merged 4 MB** siap flash sekali di offset `0x0`.
+- Firmware **merged trimmed di bawah 4 MB** siap flash sekali di offset `0x0`, tersedia versi Web biasa dan OLED + joystick.
 
 ## Kelebihan dibanding Marauder original/headless serial
 
@@ -53,7 +59,7 @@ agar tool tidak berjalan tanpa batas.
 | Menjalankan tool | Ketik perintah CLI | Kartu tool + timer detik |
 | Menghentikan tool | Perintah serial/stop manual | Timer auto-stop atau tombol BOOT |
 | Melihat hasil | Output serial | Status dan daftar hasil di Web UI |
-| Memilih target | Perintah `select` manual | Checkbox pada daftar hasil |
+| Memilih target | Perintah `select` manual | Tap kartu AP/SSID sampai hijau |
 | Custom command | Terminal serial | Form custom command + timer |
 | Flash awal | Beberapa file/offset | Merged firmware sekali di `0x0` |
 
@@ -62,8 +68,16 @@ Batasan hardware ESP32 tetap sama.
 
 ## Cara flash
 
-Unduh `marauder-web-control-devkit-v1-merged.bin` dari halaman
-[Releases](../../releases), lalu flash sebagai satu file di offset **`0x0`**.
+Unduh dari halaman [Releases](../../releases), lalu flash sebagai satu file
+di offset **`0x0`**:
+
+- `marauder-web-control-devkit-v1-merged.bin` — Web Control biasa.
+- `marauder-web-control-oled-joystick-devkit-v1-merged.bin` — Web Control +
+  OLED SSD1306 I2C (SDA GPIO21, SCL GPIO22, alamat `0x3C`) + joystick
+  (VRX GPIO34, VRY GPIO35, SW GPIO32), LED merah GPIO26, LED biru GPIO27.
+  LED eksternal dan OLED opsional: tidak terpasang tidak error/bootloop,
+  Web UI dan LED onboard GPIO2 tetap jalan. Tanpa joystick, pakai Web UI
+  untuk kontrol.
 
 Contoh dengan esptool:
 
@@ -87,14 +101,14 @@ lepas **BOOT**, lalu ulangi flashing.
 2. Tunggu sekitar 10 detik, lalu sambungkan HP ke Wi-Fi **`ajaib`**.
 3. Masukkan password default **`ajaib123`**.
 4. Buka **http://192.168.4.1/**.
-5. Pilih tool, misalnya **Scan AP + station** (`scanall`).
-6. Atur timer, misalnya **30 detik**, tekan Run, lalu konfirmasi.
-7. AP `ajaib` akan hilang selama tool berjalan. Ini normal karena ESP32
+5. Tekan **Scan AP sekarang**, lalu konfirmasi.
+6. AP `ajaib` hilang sebentar selama scan aktif. Ini normal karena ESP32
    hanya mempunyai satu radio Wi-Fi.
-8. Setelah timer habis, AP `ajaib` muncul lagi. Sambungkan ulang HP,
-   refresh Web UI, lalu lihat daftar hasil.
-9. Centang target bila tool berikutnya membutuhkan target terpilih, atur
-   timer tool tersebut, lalu jalankan.
+7. Setelah AP `ajaib` muncul lagi, sambungkan ulang HP dan refresh Web UI.
+   Daftar AP akan terisi.
+8. Tap kartu AP/SSID sampai hijau untuk memilihnya. Untuk beacon spam,
+   generate SSID dari nama manual, pastikan SSID terpilih, lalu tekan
+   **Beacon spam SSID terpilih**.
 
 Matikan data seluler atau fitur *smart network switch* bila HP menolak
 memakai AP tanpa internet.
@@ -128,7 +142,7 @@ stop fisik di tengah tool.
 
 ## Batasan
 
-- Build ini **headless**: tanpa layar, SD card, dan GPS.
+- Build biasa **headless** tanpa layar; varian OLED menambahkan menu lokal sederhana. Keduanya tanpa SD card dan GPS.
 - Wardrive GPS serta penyimpanan PCAP/log ke SD tidak tersedia.
 - Output serial penuh tidak ditangkap Web UI; yang ditampilkan adalah
   status, daftar hasil, dan log kejadian.
@@ -142,10 +156,11 @@ stop fisik di tengah tool.
 
 ## Status build
 
-Firmware ini **compile-verified** untuk ESP32 DevKit V1, tetapi saat release
-ini dibuat **belum hardware-tested** oleh maintainer. Uji pertama yang
-disarankan adalah `scanall` dengan timer 20–30 detik, lalu pastikan AP
-`ajaib` hilang selama scan dan kembali setelah timer habis.
+Revisi UI putih-hijau + OLED/joystick ini **compile-verified** untuk ESP32
+DevKit V1, tetapi **belum hardware-tested** setelah revisi. Uji pertama yang
+disarankan: flash, buka Web UI, tekan **Scan AP sekarang**, reconnect ke
+`ajaib`, pastikan daftar AP terisi; lalu generate SSID manual dan cek LED
+biru berkedip 2× cepat lalu jeda saat tool berjalan.
 
 ## Build dari source
 

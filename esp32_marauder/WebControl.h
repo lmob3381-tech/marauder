@@ -9,12 +9,17 @@
 
 #include <Arduino.h>
 
-// Single-radio Web UI control layer for headless ESP32 DevKit V1 builds.
+// Single-radio Web UI control layer for ESP32 DevKit V1 builds.
 //
 // Idle state: the ESP32 broadcasts the control AP and serves the Web UI.
 // Radio tool state: the control AP is shut down completely, the existing
 // Marauder CLI command runs for the user-selected number of seconds, then
 // the tool is stopped and the control AP is restored.
+//
+// The optional MARAUDER_WEB_OLED_JOYSTICK build adds a local SSD1306 OLED
+// (I2C SDA=GPIO21, SCL=GPIO22, address 0x3C) and an analog joystick
+// (VRX=GPIO34, VRY=GPIO35, SW=GPIO32 active LOW). The normal build does not
+// require that hardware or its libraries at runtime.
 class WebControl {
   public:
     void setup();
@@ -44,11 +49,18 @@ class WebControl {
     uint32_t running_deadline = 0;
     uint32_t running_seconds = 0;
     uint32_t not_scanning_since = 0;
+    String finish_result_override;
+
+    // Reliable active AP scan (Web UI "Scan AP"). This is separate from
+    // Marauder's promiscuous scanall, which remains available for stations.
+    bool active_ap_scan = false;
+    uint8_t active_scan_retries = 0;
+    int last_active_scan_count = -1;
 
     String last_command;
     String last_result = "Siap";
 
-    static constexpr uint8_t EVENT_COUNT = 24;
+    static constexpr uint8_t EVENT_COUNT = 28;
     String events[EVENT_COUNT];
     uint8_t event_head = 0;
     uint8_t event_size = 0;
@@ -57,17 +69,42 @@ class WebControl {
     uint32_t boot_pressed_since = 0;
     bool boot_stop_latched = false;
 
+    // OLED + joystick UI state. Kept primitive so the normal build does not
+    // need the OLED libraries in this header.
+    bool oled_ready = false;
+    uint8_t menu_page = 0;       // 0=main, 1=AP list, 2=info, 3=reboot confirm
+    uint8_t menu_index = 0;
+    int ap_cursor = 0;
+    uint32_t last_oled_draw = 0;
+    bool oled_dirty = true;
+    int8_t joy_dir = 0;          // 1=up 2=down 3=left 4=right
+    uint32_t joy_next_repeat = 0;
+    uint32_t joy_sw_pressed_since = 0;
+    bool joy_sw_latched = false;
+
     void registerRoutes();
     bool startAP();
-    void stopAPForTool();
+    void stopAPForTool(bool deinit_driver);
+    void detachControlApOnly();
     void addEvent(const String& message);
     bool queueCommand(const String& command, uint32_t seconds, String& error, bool& radio_out);
     void executePending(uint32_t currentTime);
     void executeInstant(const String& command, uint32_t seconds);
     void startRadioCommand(const String& command, uint32_t seconds);
+    void startActiveApScan(uint32_t seconds);
+    void pollActiveApScan(uint32_t currentTime);
+    bool populateAccessPointsFromActiveScan(int found);
     void stopTool(const char* reason);
     void normalizeIdleRadioFlags();
+    void updateLeds(uint32_t currentTime);
     String stateJson();
+
+    void setupLocalUi();
+    void mainLocalUi(uint32_t currentTime);
+    void drawLocalUi(uint32_t currentTime, bool force = false);
+    void localUiDirection(int8_t dir);
+    void localUiClick();
+    void localUiLongPress();
 };
 
 extern WebControl web_control_obj;
